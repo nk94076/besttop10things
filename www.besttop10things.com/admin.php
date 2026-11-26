@@ -184,7 +184,7 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
    indexNowPing(['/'.$a['slug'],'/'.$b['slug']]);
    flash('“'.$a['title'].'” now redirects (301) to “'.$b['title'].'” and was moved to the Trash. Copy any unique tips from it into the remaining post.','/admin.php?view=edit&id='.$dst);
   }
-  if(in_array($action,['advisor_settings','refresh_ideas','idea_status','idea_draft','ai_fixes','apply_fixes','discard_fixes','undo_revision','link_orphan','fix_cannibal','autopilot_settings','autopilot_run','rewrite_quality'],true)){
+  if(in_array($action,['advisor_settings','refresh_ideas','idea_status','idea_draft','ai_fixes','apply_fixes','discard_fixes','undo_revision','link_orphan','fix_cannibal','autopilot_settings','autopilot_run','rewrite_quality','adsense_hide','adsense_restore'],true)){
    $tab=(string)($_POST['tab']??'doctor');$back='/admin.php?view=advisor&tab='.rawurlencode($tab);
    if($action==='advisor_settings'){foreach(['advisor_weekly_fixes','advisor_auto_meta','advisor_auto_apply'] as $k)run('INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',[$k,isset($_POST[$k])?'1':'0']);flash('Content Advisor settings saved.',$back);}
    if($action==='refresh_ideas'){@set_time_limit(300);$n=refreshKeywordIdeas();flash("$n keyword ideas checked.",$back);}
@@ -196,10 +196,12 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
     flash('The draft is being written in the background. Refresh this page in a minute.',$back);
    }
    if($action==='ai_fixes'){$pid=(int)($_POST['id']??0);queueFixes($pid);$log=processAiQueue(1);flash(($log?end($log):'Working on it… refresh in a minute.'),$back.'#post-'.$pid);}
+   if($action==='adsense_hide'){$n=hideWeakPosts();flash("$n article".($n===1?'':'s').' moved to Drafts. The Autopilot rewrites them and publishes them again once they pass.',$back);}
+   if($action==='adsense_restore'){$n=restoreHiddenPosts();flash("$n article".($n===1?'':'s').' published again.',$back);}
    if($action==='rewrite_quality'){@set_time_limit(600);$pid=(int)($_POST['id']??0);flash(rewriteQuality($pid),$back.($tab==='doctor'?'#post-'.$pid:''));}
    if($action==='fix_cannibal'){$pid=(int)($_POST['id']??0);flash(fixCannibal($pid),$back.'#post-'.$pid);}
    if($action==='autopilot_settings'){
-    $vals=['autopilot_on'=>isset($_POST['autopilot_on'])?'1':'0','autopilot_hour'=>(string)max(0,min(23,(int)($_POST['autopilot_hour']??10))),'autopilot_posts'=>(string)max(1,min(30,(int)($_POST['autopilot_posts']??10)))];
+    $vals=['autopilot_on'=>isset($_POST['autopilot_on'])?'1':'0','autopilot_hour'=>(string)max(0,min(23,(int)($_POST['autopilot_hour']??10))),'autopilot_posts'=>(string)max(1,min(30,(int)($_POST['autopilot_posts']??10))),'autopilot_new_week'=>(string)max(0,min(5,(int)($_POST['autopilot_new_week']??0))),'autopilot_new_publish'=>isset($_POST['autopilot_new_publish'])?'1':'0'];
     foreach($vals as $k=>$v)run('INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',[$k,$v]);
     flash($vals['autopilot_on']==='1'?'Autopilot is on: it runs every day at '.date('g:00 a',mktime((int)$vals['autopilot_hour'],0)).'.':'Autopilot is off.',$back);
    }
@@ -361,6 +363,11 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
    flash('Analytics settings saved.','/admin.php?view=analytics');
   }
   if($action==='geoip_update'){@set_time_limit(300);$n=geoipUpdate();flash('Country database updated ('.number_format($n).' IP ranges).','/admin.php?view=analytics');}
+  if($action==='agent_settings'||$action==='agent_run'){
+   $a=(string)($_POST['agent']??'');if(!in_array($a,['crawl','index'],true))throw new RuntimeException('Unknown agent.');
+   if($action==='agent_settings'){foreach(["agent_{$a}_on"=>isset($_POST['on'])?'1':'0',"agent_{$a}_hour"=>(string)max(0,min(23,(int)($_POST['hour']??AGENTS[$a][2])))] as $k=>$v)run('INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',[$k,$v]);flash(AGENTS[$a][0].' saved.','/admin.php?view=agents');}
+   @set_time_limit(0);$lines=$a==='crawl'?runCrawlAgent():runIndexAgent();flash(AGENTS[$a][0].': '.(end($lines)?:'done').'','/admin.php?view=agents');
+  }
   if($action==='tracking'){
    $param=trim((string)($_POST['subid_param']??''));
    if($param!==''&&!preg_match('/^[A-Za-z0-9_]{1,30}$/',$param))throw new RuntimeException('The parameter name can only use letters, numbers and _ (e.g. subId1).');
@@ -400,7 +407,7 @@ if($me&&$view==='analytics'&&isset($_GET['export'])){
  exit;
 }
 if($logged&&!$me){unset($_SESSION['admin']);$logged=false;}
-$titles=['dashboard'=>'Dashboard','posts'=>'Posts','edit'=>'Edit Post','media'=>'Media Library','categories'=>'Categories','analytics'=>'Analytics','clicks'=>'Clicks','files'=>'File manager','search'=>'Search Console','advisor'=>'Content Advisor','authors'=>'Authors','appearance'=>'Appearance','seo'=>'SEO & Code','users'=>'Users','settings'=>'Settings'];
+$titles=['dashboard'=>'Dashboard','posts'=>'Posts','edit'=>'Edit Post','media'=>'Media Library','categories'=>'Categories','analytics'=>'Analytics','agents'=>'Agents','clicks'=>'Clicks','files'=>'File manager','search'=>'Search Console','advisor'=>'Content Advisor','authors'=>'Authors','appearance'=>'Appearance','seo'=>'SEO & Code','users'=>'Users','settings'=>'Settings'];
 if(!isset($titles[$view]))$view='dashboard';
 ?><!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title><?= e($logged?$titles[$view]:'Log in') ?> ‹ <?= e(setting('site_name')) ?></title><link rel="icon" href="/assets/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="<?= e(asset('/assets/admin.css')) ?>"><script src="<?= e(asset('/assets/admin.js')) ?>" defer></script></head>
 <body class="<?= $logged?'cms':'cms-login' ?>">
@@ -424,7 +431,7 @@ if(!isset($titles[$view]))$view='dashboard';
  $now=now();
  $count=fn(string $where)=>(int)db()->query("SELECT COUNT(*) FROM reviews r WHERE $where")->fetchColumn();
  $counts=['all'=>$count("r.status!='trash'"),'published'=>$count(live()),'scheduled'=>$count("r.status='published' AND r.published_at>'$now'"),'draft'=>$count("r.status='draft'"),'trash'=>$count("r.status='trash'")];
- $nav=['dashboard'=>['Dashboard','home'],'posts'=>['Posts','file'],'media'=>['Media','image'],'categories'=>['Categories','folder'],'analytics'=>['Analytics','chart'],'clicks'=>['Clicks','send'],'search'=>['Search Console','search'],'advisor'=>['Content Advisor','trophy'],'authors'=>['Authors','users'],'appearance'=>['Appearance','image'],'seo'=>['SEO &amp; Code','code'],'files'=>['File manager','folder'],'users'=>['Users','users'],'settings'=>['Settings','gear']];
+ $nav=['dashboard'=>['Dashboard','home'],'posts'=>['Posts','file'],'media'=>['Media','image'],'categories'=>['Categories','folder'],'agents'=>['Agents','trophy'],'analytics'=>['Analytics','chart'],'clicks'=>['Clicks','send'],'search'=>['Search Console','search'],'advisor'=>['Content Advisor','trophy'],'authors'=>['Authors','users'],'appearance'=>['Appearance','image'],'seo'=>['SEO &amp; Code','code'],'files'=>['File manager','folder'],'users'=>['Users','users'],'settings'=>['Settings','gear']];
 ?>
 <header class="cms-top">
  <button type="button" class="cms-menu" data-side-toggle aria-label="Toggle menu"><?= aicon('menu') ?></button>
@@ -708,6 +715,16 @@ if(!isset($titles[$view]))$view='dashboard';
    <ul class="check-list"><?php foreach($checks as [$ok,$t,$d]): ?><li class="<?= $ok?'pass':'warn' ?>"><span><b><?= $ok?'✓':'✗' ?> <?= e($t) ?></b> — <?= $d ?></span></li><?php endforeach ?></ul>
    <p class="hint">AdSense reviewers look for original, detailed, useful articles, clear navigation and the standard pages. When everything above is green, apply at <a href="https://adsense.google.com" target="_blank" rel="noopener">adsense.google.com</a> and paste the AdSense code in SEO &amp; Code › Header code. If you are rejected for “low value content”, improve more articles and re-apply after 2–4 weeks.</p>
   </section>
+  <?php $hidden=hiddenForQuality();$toHide=count(array_filter($weak,fn($w)=>$w[1]<60))+count(array_filter($foreign,fn($p)=>!in_array((int)$p['id'],array_map(fn($w)=>(int)$w[0]['id'],array_filter($weak,fn($w)=>$w[1]<60)),true))); ?>
+  <section class="box"><h2 class="box-title"><?= aicon('gear','icon title-icon') ?> Step 1: hide weak articles while they are improved</h2>
+   <p class="hint">AdSense judges the whole site, so a few weak pages can cause a “Low value content” rejection. This moves every article scoring under 60 and every non-English article to <b>Drafts</b> (nothing is deleted, URLs stay reserved). The daily Autopilot then rewrites them and <b>publishes each one again automatically</b> once it scores 75+. Non-English articles stay hidden until you translate or delete them.</p>
+   <div class="row-buttons">
+    <form method="post" data-confirm="Move <?= $toHide ?> weak or non-English articles to Drafts until they are improved?"><?= csrfField() ?><input type="hidden" name="action" value="adsense_hide"><input type="hidden" name="tab" value="adsense"><button class="button button-primary" <?= $toHide?'':'disabled' ?>>Hide <?= $toHide ?> weak article<?= $toHide===1?'':'s' ?></button></form>
+    <?php if($hidden): ?><form method="post" data-confirm="Publish all <?= count($hidden) ?> hidden articles again now, without improving them?"><?= csrfField() ?><input type="hidden" name="action" value="adsense_restore"><input type="hidden" name="tab" value="adsense"><button class="button button-outline">Publish the <?= count($hidden) ?> hidden articles again</button></form><?php endif ?>
+   </div>
+   <?php if($hidden): ?><p class="hint"><b><?= count($hidden) ?> article<?= count($hidden)===1?' is':'s are' ?> hidden</b> and waiting for the Autopilot: <?= e(implode(', ',array_map(fn($r)=>'“'.$r['title'].'”',query('SELECT title FROM reviews WHERE id IN ('.implode(',',$hidden).') LIMIT 8')))) ?><?= count($hidden)>8?' …':'' ?></p><?php endif ?>
+   <p class="hint"><b>Step 2:</b> turn on the Autopilot (Autopilot tab) with 10 posts a day and 2–3 new articles a week. <b>Step 3:</b> when the checklist above is all green and visitors arrive every day, request the AdSense review again.</p>
+  </section>
   <section class="box"><h2 class="box-title"><?= aicon('bulb','icon title-icon') ?> Articles to improve <span class="muted"><?= count($weak) ?> below 75/100</span></h2>
    <p class="hint">“Rewrite for quality” turns an article into a detailed 1,500–2,200 word guide (specific steps, honest comparison, who it suits, common mistakes, FAQ) in the same language, keeping its URL and links. A copy is saved first (undo in History). The daily Autopilot also does this automatically, weakest first.</p>
    <div class="table-wrap"><table class="list-table"><thead><tr><th>Article</th><th>Quality</th><th>Why</th><th></th></tr></thead><tbody>
@@ -724,7 +741,9 @@ if(!isset($titles[$view]))$view='dashboard';
     <div class="ap-grid">
      <label>Run every day at<select class="input" name="autopilot_hour"><?php for($h=0;$h<24;$h++): ?><option value="<?= $h ?>" <?= (int)setting('autopilot_hour','10')===$h?'selected':'' ?>><?= date('g:00 a',mktime($h,0)) ?></option><?php endfor ?></select></label>
      <label>Posts to fix per day<select class="input" name="autopilot_posts"><?php foreach([3,5,10,15,20,30] as $n): ?><option <?= (int)setting('autopilot_posts','10')===$n?'selected':'' ?>><?= $n ?></option><?php endforeach ?></select></label>
+     <label>New articles per week<select class="input" name="autopilot_new_week"><?php foreach([0,1,2,3,4,5] as $n): ?><option value="<?= $n ?>" <?= (int)setting('autopilot_new_week','0')===$n?'selected':'' ?>><?= $n?:'None' ?></option><?php endforeach ?></select></label>
     </div>
+    <label class="check-row"><input type="checkbox" name="autopilot_new_publish" <?= setting('autopilot_new_publish')==='1'?'checked':'' ?>> <span>Publish new articles automatically when they score 75+ (otherwise they wait in Drafts for you to read and publish — recommended while applying for AdSense)</span></label>
     <p class="hint">Time zone: India (<?= e(date('g:i a')) ?> now). Needs the hourly cron job <code>php scripts/content-advisor.php</code> (already set up for the Content Advisor). Free Gemini has a daily limit; if it is reached, the rest is retried the next day.<?= setting('autopilot_last')?' Last run: '.e(date('M j',strtotime(setting('autopilot_last')))).'.':'' ?></p>
     <div class="row-buttons"><button class="button button-primary">Save</button></div></form>
    <form method="post" class="row-buttons" data-confirm="Run the autopilot now for 2 posts? This takes 1–3 minutes."><?= csrfField() ?><input type="hidden" name="action" value="autopilot_run"><input type="hidden" name="tab" value="autopilot"><button class="button button-outline" <?= $ai?'':'disabled' ?>><?= aicon('send') ?> Run now (2 posts)</button></form>
@@ -1114,6 +1133,59 @@ if(!isset($titles[$view]))$view='dashboard';
    </tbody></table></div>
  <?php endif ?>
   </div>
+ </div>
+ </section>
+
+<?php elseif($view==='agents'):
+ $day=preg_match('/^\d{4}-\d{2}-\d{2}$/',(string)($_GET['day']??''))?$_GET['day']:date('Y-m-d');
+ $last=fn(string $a)=>query('SELECT * FROM agent_log WHERE agent=? ORDER BY id DESC LIMIT 1',[$a])[0]??null;
+ $apLast=query("SELECT * FROM autopilot_log WHERE action!='New article' ORDER BY id DESC LIMIT 1")[0]??null;$npLast=query("SELECT * FROM autopilot_log WHERE action='New article' ORDER BY id DESC LIMIT 1")[0]??null;
+ $state=['seo'=>[setting('autopilot_on')==='1',$apLast],'posts'=>[setting('autopilot_on')==='1'&&(int)setting('autopilot_new_week','0')>0,$npLast],'crawl'=>[agentOn('crawl'),$last('crawl')],'index'=>[agentOn('index'),$last('index')]];
+ $log=query("SELECT agent,ok,message,url,created_at,NULL post_id FROM agent_log WHERE day=? UNION ALL SELECT CASE WHEN action='New article' THEN 'posts' ELSE 'seo' END,ok,action||' — '||message,'',created_at,post_id FROM autopilot_log WHERE day=? ORDER BY created_at DESC LIMIT 300",[$day,$day]);
+ $days=array_column(query('SELECT day FROM agent_log UNION SELECT day FROM autopilot_log ORDER BY day DESC LIMIT 30'),'day');
+ $issues=query('SELECT * FROM crawl_issues ORDER BY type,url');$idx=query("SELECT coverage,COUNT(*) n FROM index_status GROUP BY coverage ORDER BY n DESC");$idxTot=query("SELECT COUNT(*) n,SUM(verdict='PASS') ok FROM index_status")[0];
+ $names=['down'=>'Page does not load','error'=>'Page error (4xx/5xx)','site-file'=>'robots.txt / sitemap / ads.txt','broken-link'=>'Broken outbound link','image'=>'Missing image','slow'=>'Slow page','title'=>'Missing title','description'=>'Missing description','h1'=>'H1 heading problem','noindex'=>'Hidden from Google','duplicate-title'=>'Duplicate title'];
+?>
+ <section class="panel"><?= pageHead('trophy','Agents','Four agents look after the website every day: SEO, new posts, bugs & crawling, and Google indexing. You only check this page now and then.') ?>
+ <div class="agent-grid">
+  <?php foreach(AGENTS as $a=>[$label,$desc]): [$on,$l]=$state[$a]; ?>
+  <section class="box agent-card">
+   <h2 class="box-title"><?= e($label) ?> <span class="chip <?= $on?'chip-teal':'' ?>"><?= $on?'On':'Off' ?></span></h2>
+   <p class="hint"><?= e($desc) ?></p>
+   <p class="agent-last"><?php if($l): ?><b class="<?= $l['ok']?'ok':'over' ?>"><?= $l['ok']?'✓':'✗' ?></b> <?= e(mb_strimwidth($l['message'],0,180,'…')) ?><br><span class="muted"><?= e(date('M j, g:i a',strtotime($l['created_at']))) ?></span><?php else: ?><span class="muted">Has not run yet.</span><?php endif ?></p>
+   <div class="row-buttons">
+   <?php if($a==='crawl'||$a==='index'): ?>
+    <form method="post" class="inline-form"><?= csrfField() ?><input type="hidden" name="action" value="agent_settings"><input type="hidden" name="agent" value="<?= $a ?>">
+     <label class="check-row"><input type="checkbox" name="on" <?= $on?'checked':'' ?>> On</label>
+     <select class="input input-sm" name="hour" aria-label="Run at"><?php for($h=0;$h<24;$h++): ?><option value="<?= $h ?>" <?= agentHour($a)===$h?'selected':'' ?>><?= date('g a',mktime($h,0)) ?></option><?php endfor ?></select>
+     <button class="button button-outline button-sm">Save</button></form>
+    <form method="post"><?= csrfField() ?><input type="hidden" name="action" value="agent_run"><input type="hidden" name="agent" value="<?= $a ?>"><button class="button button-primary button-sm"><?= aicon('send') ?> Run now</button></form>
+   <?php else: ?>
+    <a class="button button-outline button-sm" href="/admin.php?view=advisor&amp;tab=autopilot">Settings &amp; log</a>
+   <?php endif ?>
+   </div>
+  </section>
+  <?php endforeach ?>
+ </div>
+ <?php if(setting('autopilot_on')!=='1'): ?><p class="notice">The SEO and Posts agents are off. Turn them on in <a href="/admin.php?view=advisor&amp;tab=autopilot">Content Advisor › Autopilot</a> (10 posts a day, 2–3 new articles a week).</p><?php endif ?>
+ <div class="breakdowns">
+  <section class="box"><h2 class="box-title"><?= aicon('search','icon title-icon') ?> Problems the crawl agent found <span class="muted"><?= count($issues) ?></span></h2>
+   <?php if(!$issues): ?><p class="muted"><?= $state['crawl'][1]?'No problems found on the last crawl. 🎉':'Run the crawl agent to check every page.' ?></p><?php endif ?>
+   <ul class="ap-items"><?php foreach($issues as $i): ?><li class="<?= in_array($i['type'],['down','error','site-file','broken-link','image'],true)?'bad':'' ?>"><span><b><?= e($names[$i['type']]??$i['type']) ?></b> — <a href="<?= e($i['url']) ?>" target="_blank" rel="noopener"><?= e($i['url']) ?></a>: <?= e($i['detail']) ?></span></li><?php endforeach ?></ul>
+   <p class="hint">Broken internal links and missing featured images are fixed automatically (a copy is saved in History). Titles, descriptions and headings are improved by the SEO agent; tell me about anything else that keeps showing up here.</p>
+  </section>
+  <section class="box"><h2 class="box-title"><?= aicon('chart','icon title-icon') ?> Google indexing <span class="muted"><?= (int)$idxTot['ok'] ?> of <?= (int)$idxTot['n'] ?> checked pages indexed</span></h2>
+   <?php if(!gscKey()): ?><p class="notice">Connect <a href="/admin.php?view=search">Search Console</a> so the indexing agent can ask Google which pages are indexed.</p><?php endif ?>
+   <ul class="bars"><?php foreach($idx as $r): ?><li><a><span><?= e($r['coverage']?:'Unknown') ?></span><b><?= (int)$r['n'] ?></b></a><i><em data-w="<?= round($r['n']/max(1,$idxTot['n'])*100) ?>"></em></i></li><?php endforeach ?></ul>
+   <p class="hint">Every day the agent checks up to 40 pages, re-submits new and changed pages through IndexNow, and adds links from related articles to pages Google has not indexed yet. New sites usually take 2–8 weeks to be fully indexed.</p>
+  </section>
+ </div>
+ <div class="ap-log">
+  <nav class="ap-days" aria-label="Days"><?php foreach($days?:[date('Y-m-d')] as $d): ?><a class="<?= $d===$day?'active':'' ?>" href="/admin.php?view=agents&amp;day=<?= $d ?>"><?= e(date('D, M j',strtotime($d))) ?></a><?php endforeach ?></nav>
+  <section class="box"><h2 class="box-title"><?= aicon('file','icon title-icon') ?> What the agents did on <?= e(date('l, M j',strtotime($day))) ?></h2>
+   <ul class="ap-items"><?php foreach($log as $r): ?><li class="<?= $r['ok']?'ok':'bad' ?>"><span class="ap-time"><?= e(date('g:i a',strtotime($r['created_at']))) ?></span><span><span class="tag"><?= e(AGENTS[$r['agent']][0]??$r['agent']) ?></span> <b><?= $r['ok']?'✓':'✗' ?></b> <?= e($r['message']) ?><?php if($r['url']): ?> <a href="<?= e($r['url']) ?>" target="_blank" rel="noopener">open</a><?php endif ?><?php if($r['post_id']): ?> <a href="/admin.php?view=edit&amp;id=<?= (int)$r['post_id'] ?>">edit post</a><?php endif ?></span></li><?php endforeach ?>
+   <?php if(!$log): ?><li class="muted">Nothing logged for this day.</li><?php endif ?></ul>
+  </section>
  </div>
  </section>
 

@@ -363,6 +363,11 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
    flash('Analytics settings saved.','/admin.php?view=analytics');
   }
   if($action==='geoip_update'){@set_time_limit(300);$n=geoipUpdate();flash('Country database updated ('.number_format($n).' IP ranges).','/admin.php?view=analytics');}
+  if($action==='agent_settings'||$action==='agent_run'){
+   $a=(string)($_POST['agent']??'');if(!in_array($a,['crawl','index'],true))throw new RuntimeException('Unknown agent.');
+   if($action==='agent_settings'){foreach(["agent_{$a}_on"=>isset($_POST['on'])?'1':'0',"agent_{$a}_hour"=>(string)max(0,min(23,(int)($_POST['hour']??AGENTS[$a][2])))] as $k=>$v)run('INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',[$k,$v]);flash(AGENTS[$a][0].' saved.','/admin.php?view=agents');}
+   @set_time_limit(0);$lines=$a==='crawl'?runCrawlAgent():runIndexAgent();flash(AGENTS[$a][0].': '.(end($lines)?:'done').'','/admin.php?view=agents');
+  }
   if($action==='tracking'){
    $param=trim((string)($_POST['subid_param']??''));
    if($param!==''&&!preg_match('/^[A-Za-z0-9_]{1,30}$/',$param))throw new RuntimeException('The parameter name can only use letters, numbers and _ (e.g. subId1).');
@@ -402,7 +407,7 @@ if($me&&$view==='analytics'&&isset($_GET['export'])){
  exit;
 }
 if($logged&&!$me){unset($_SESSION['admin']);$logged=false;}
-$titles=['dashboard'=>'Dashboard','posts'=>'Posts','edit'=>'Edit Post','media'=>'Media Library','categories'=>'Categories','analytics'=>'Analytics','clicks'=>'Clicks','files'=>'File manager','search'=>'Search Console','advisor'=>'Content Advisor','authors'=>'Authors','appearance'=>'Appearance','seo'=>'SEO & Code','users'=>'Users','settings'=>'Settings'];
+$titles=['dashboard'=>'Dashboard','posts'=>'Posts','edit'=>'Edit Post','media'=>'Media Library','categories'=>'Categories','analytics'=>'Analytics','agents'=>'Agents','clicks'=>'Clicks','files'=>'File manager','search'=>'Search Console','advisor'=>'Content Advisor','authors'=>'Authors','appearance'=>'Appearance','seo'=>'SEO & Code','users'=>'Users','settings'=>'Settings'];
 if(!isset($titles[$view]))$view='dashboard';
 ?><!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title><?= e($logged?$titles[$view]:'Log in') ?> ‹ <?= e(setting('site_name')) ?></title><link rel="icon" href="/assets/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="<?= e(asset('/assets/admin.css')) ?>"><script src="<?= e(asset('/assets/admin.js')) ?>" defer></script></head>
 <body class="<?= $logged?'cms':'cms-login' ?>">
@@ -426,7 +431,7 @@ if(!isset($titles[$view]))$view='dashboard';
  $now=now();
  $count=fn(string $where)=>(int)db()->query("SELECT COUNT(*) FROM reviews r WHERE $where")->fetchColumn();
  $counts=['all'=>$count("r.status!='trash'"),'published'=>$count(live()),'scheduled'=>$count("r.status='published' AND r.published_at>'$now'"),'draft'=>$count("r.status='draft'"),'trash'=>$count("r.status='trash'")];
- $nav=['dashboard'=>['Dashboard','home'],'posts'=>['Posts','file'],'media'=>['Media','image'],'categories'=>['Categories','folder'],'analytics'=>['Analytics','chart'],'clicks'=>['Clicks','send'],'search'=>['Search Console','search'],'advisor'=>['Content Advisor','trophy'],'authors'=>['Authors','users'],'appearance'=>['Appearance','image'],'seo'=>['SEO &amp; Code','code'],'files'=>['File manager','folder'],'users'=>['Users','users'],'settings'=>['Settings','gear']];
+ $nav=['dashboard'=>['Dashboard','home'],'posts'=>['Posts','file'],'media'=>['Media','image'],'categories'=>['Categories','folder'],'agents'=>['Agents','trophy'],'analytics'=>['Analytics','chart'],'clicks'=>['Clicks','send'],'search'=>['Search Console','search'],'advisor'=>['Content Advisor','trophy'],'authors'=>['Authors','users'],'appearance'=>['Appearance','image'],'seo'=>['SEO &amp; Code','code'],'files'=>['File manager','folder'],'users'=>['Users','users'],'settings'=>['Settings','gear']];
 ?>
 <header class="cms-top">
  <button type="button" class="cms-menu" data-side-toggle aria-label="Toggle menu"><?= aicon('menu') ?></button>
@@ -1128,6 +1133,59 @@ if(!isset($titles[$view]))$view='dashboard';
    </tbody></table></div>
  <?php endif ?>
   </div>
+ </div>
+ </section>
+
+<?php elseif($view==='agents'):
+ $day=preg_match('/^\d{4}-\d{2}-\d{2}$/',(string)($_GET['day']??''))?$_GET['day']:date('Y-m-d');
+ $last=fn(string $a)=>query('SELECT * FROM agent_log WHERE agent=? ORDER BY id DESC LIMIT 1',[$a])[0]??null;
+ $apLast=query("SELECT * FROM autopilot_log WHERE action!='New article' ORDER BY id DESC LIMIT 1")[0]??null;$npLast=query("SELECT * FROM autopilot_log WHERE action='New article' ORDER BY id DESC LIMIT 1")[0]??null;
+ $state=['seo'=>[setting('autopilot_on')==='1',$apLast],'posts'=>[setting('autopilot_on')==='1'&&(int)setting('autopilot_new_week','0')>0,$npLast],'crawl'=>[agentOn('crawl'),$last('crawl')],'index'=>[agentOn('index'),$last('index')]];
+ $log=query("SELECT agent,ok,message,url,created_at,NULL post_id FROM agent_log WHERE day=? UNION ALL SELECT CASE WHEN action='New article' THEN 'posts' ELSE 'seo' END,ok,action||' — '||message,'',created_at,post_id FROM autopilot_log WHERE day=? ORDER BY created_at DESC LIMIT 300",[$day,$day]);
+ $days=array_column(query('SELECT day FROM agent_log UNION SELECT day FROM autopilot_log ORDER BY day DESC LIMIT 30'),'day');
+ $issues=query('SELECT * FROM crawl_issues ORDER BY type,url');$idx=query("SELECT coverage,COUNT(*) n FROM index_status GROUP BY coverage ORDER BY n DESC");$idxTot=query("SELECT COUNT(*) n,SUM(verdict='PASS') ok FROM index_status")[0];
+ $names=['down'=>'Page does not load','error'=>'Page error (4xx/5xx)','site-file'=>'robots.txt / sitemap / ads.txt','broken-link'=>'Broken outbound link','image'=>'Missing image','slow'=>'Slow page','title'=>'Missing title','description'=>'Missing description','h1'=>'H1 heading problem','noindex'=>'Hidden from Google','duplicate-title'=>'Duplicate title'];
+?>
+ <section class="panel"><?= pageHead('trophy','Agents','Four agents look after the website every day: SEO, new posts, bugs & crawling, and Google indexing. You only check this page now and then.') ?>
+ <div class="agent-grid">
+  <?php foreach(AGENTS as $a=>[$label,$desc]): [$on,$l]=$state[$a]; ?>
+  <section class="box agent-card">
+   <h2 class="box-title"><?= e($label) ?> <span class="chip <?= $on?'chip-teal':'' ?>"><?= $on?'On':'Off' ?></span></h2>
+   <p class="hint"><?= e($desc) ?></p>
+   <p class="agent-last"><?php if($l): ?><b class="<?= $l['ok']?'ok':'over' ?>"><?= $l['ok']?'✓':'✗' ?></b> <?= e(mb_strimwidth($l['message'],0,180,'…')) ?><br><span class="muted"><?= e(date('M j, g:i a',strtotime($l['created_at']))) ?></span><?php else: ?><span class="muted">Has not run yet.</span><?php endif ?></p>
+   <div class="row-buttons">
+   <?php if($a==='crawl'||$a==='index'): ?>
+    <form method="post" class="inline-form"><?= csrfField() ?><input type="hidden" name="action" value="agent_settings"><input type="hidden" name="agent" value="<?= $a ?>">
+     <label class="check-row"><input type="checkbox" name="on" <?= $on?'checked':'' ?>> On</label>
+     <select class="input input-sm" name="hour" aria-label="Run at"><?php for($h=0;$h<24;$h++): ?><option value="<?= $h ?>" <?= agentHour($a)===$h?'selected':'' ?>><?= date('g a',mktime($h,0)) ?></option><?php endfor ?></select>
+     <button class="button button-outline button-sm">Save</button></form>
+    <form method="post"><?= csrfField() ?><input type="hidden" name="action" value="agent_run"><input type="hidden" name="agent" value="<?= $a ?>"><button class="button button-primary button-sm"><?= aicon('send') ?> Run now</button></form>
+   <?php else: ?>
+    <a class="button button-outline button-sm" href="/admin.php?view=advisor&amp;tab=autopilot">Settings &amp; log</a>
+   <?php endif ?>
+   </div>
+  </section>
+  <?php endforeach ?>
+ </div>
+ <?php if(setting('autopilot_on')!=='1'): ?><p class="notice">The SEO and Posts agents are off. Turn them on in <a href="/admin.php?view=advisor&amp;tab=autopilot">Content Advisor › Autopilot</a> (10 posts a day, 2–3 new articles a week).</p><?php endif ?>
+ <div class="breakdowns">
+  <section class="box"><h2 class="box-title"><?= aicon('search','icon title-icon') ?> Problems the crawl agent found <span class="muted"><?= count($issues) ?></span></h2>
+   <?php if(!$issues): ?><p class="muted"><?= $state['crawl'][1]?'No problems found on the last crawl. 🎉':'Run the crawl agent to check every page.' ?></p><?php endif ?>
+   <ul class="ap-items"><?php foreach($issues as $i): ?><li class="<?= in_array($i['type'],['down','error','site-file','broken-link','image'],true)?'bad':'' ?>"><span><b><?= e($names[$i['type']]??$i['type']) ?></b> — <a href="<?= e($i['url']) ?>" target="_blank" rel="noopener"><?= e($i['url']) ?></a>: <?= e($i['detail']) ?></span></li><?php endforeach ?></ul>
+   <p class="hint">Broken internal links and missing featured images are fixed automatically (a copy is saved in History). Titles, descriptions and headings are improved by the SEO agent; tell me about anything else that keeps showing up here.</p>
+  </section>
+  <section class="box"><h2 class="box-title"><?= aicon('chart','icon title-icon') ?> Google indexing <span class="muted"><?= (int)$idxTot['ok'] ?> of <?= (int)$idxTot['n'] ?> checked pages indexed</span></h2>
+   <?php if(!gscKey()): ?><p class="notice">Connect <a href="/admin.php?view=search">Search Console</a> so the indexing agent can ask Google which pages are indexed.</p><?php endif ?>
+   <ul class="bars"><?php foreach($idx as $r): ?><li><a><span><?= e($r['coverage']?:'Unknown') ?></span><b><?= (int)$r['n'] ?></b></a><i><em data-w="<?= round($r['n']/max(1,$idxTot['n'])*100) ?>"></em></i></li><?php endforeach ?></ul>
+   <p class="hint">Every day the agent checks up to 40 pages, re-submits new and changed pages through IndexNow, and adds links from related articles to pages Google has not indexed yet. New sites usually take 2–8 weeks to be fully indexed.</p>
+  </section>
+ </div>
+ <div class="ap-log">
+  <nav class="ap-days" aria-label="Days"><?php foreach($days?:[date('Y-m-d')] as $d): ?><a class="<?= $d===$day?'active':'' ?>" href="/admin.php?view=agents&amp;day=<?= $d ?>"><?= e(date('D, M j',strtotime($d))) ?></a><?php endforeach ?></nav>
+  <section class="box"><h2 class="box-title"><?= aicon('file','icon title-icon') ?> What the agents did on <?= e(date('l, M j',strtotime($day))) ?></h2>
+   <ul class="ap-items"><?php foreach($log as $r): ?><li class="<?= $r['ok']?'ok':'bad' ?>"><span class="ap-time"><?= e(date('g:i a',strtotime($r['created_at']))) ?></span><span><span class="tag"><?= e(AGENTS[$r['agent']][0]??$r['agent']) ?></span> <b><?= $r['ok']?'✓':'✗' ?></b> <?= e($r['message']) ?><?php if($r['url']): ?> <a href="<?= e($r['url']) ?>" target="_blank" rel="noopener">open</a><?php endif ?><?php if($r['post_id']): ?> <a href="/admin.php?view=edit&amp;id=<?= (int)$r['post_id'] ?>">edit post</a><?php endif ?></span></li><?php endforeach ?>
+   <?php if(!$log): ?><li class="muted">Nothing logged for this day.</li><?php endif ?></ul>
+  </section>
  </div>
  </section>
 

@@ -558,3 +558,9 @@ nav.tabs{display:inline-flex;margin:4px 0 12px}
 .ap-items li.ok b{color:var(--green)}.ap-items li.bad b{color:var(--danger)}
 .ap-time{flex:none;width:68px;color:var(--muted)}
 @media (max-width:900px){.ap-log{grid-template-columns:1fr}.ap-grid{grid-template-columns:1fr}}
+/* Agents */
+.agent-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-bottom:16px}
+.agent-card .box-title{display:flex;align-items:center;gap:8px}
+.agent-last{font-size:14px;line-height:1.5;margin:8px 0 12px}
+.agent-last .ok{color:var(--green)}
+@media (max-width:900px){.agent-grid{grid-template-columns:1fr}}

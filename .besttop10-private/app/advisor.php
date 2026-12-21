@@ -6,6 +6,13 @@ declare(strict_types=1);
 
 const STOPWORDS = ['a','an','the','and','or','for','to','of','in','on','with','your','you','how','what','is','are','best','vs','do','does','can','my','i','it','at','by','from','this','that','which','why','when'];
 
+// Words that say nothing about a topic ("best review", "top guide", the site's own name): such searches are not
+// worth an article of their own.
+const GENERIC_WORDS=['best','top','review','reviews','reviewed','guide','guides','buying','things','thing','products','product','website','websites','site','sites','list','lists','ten','compare','comparison','vs','good','great','new','latest','online','free','cheap','buy','besttop10things','besttop10'];
+function isTopicKeyword(string $kw): bool {
+ $k=mb_strtolower($kw);if(str_contains(str_replace(' ','',$k),'besttop10'))return false;
+ return (bool)array_diff(kwTokens($k),GENERIC_WORDS,array_map('mb_strtolower',kwTokens(setting('site_name'))));
+}
 function kwTokens(string $s): array {
  $w=preg_split('/[^\p{L}\p{N}]+/u',mb_strtolower($s),-1,PREG_SPLIT_NO_EMPTY);
  return array_values(array_unique(array_filter($w,fn($t)=>mb_strlen($t)>2&&!in_array($t,STOPWORDS,true))));
@@ -64,7 +71,7 @@ function refreshKeywordIdeas(int $maxSeeds=30): int {
  $seeds=array_slice($seeds,0,$maxSeeds);$n=0;
  $gsc=[];if(gscKey()&&setting('gsc_property')!==''){try{foreach(gscQuery(['query'],date('Y-m-d',strtotime('-30 days')),date('Y-m-d',strtotime('-2 days')),1000) as $r)$gsc[mb_strtolower($r['keys'][0])]=$r;}catch(Throwable){}}
  $add=function(string $kw,int $cat,string $src)use(&$n,$gsc){
-  $kw=trim(preg_replace('/\s+/',' ',mb_strtolower($kw)));if(mb_strlen($kw)<6||mb_strlen($kw)>90||count(kwTokens($kw))<1)return;
+  $kw=trim(preg_replace('/\s+/',' ',mb_strtolower($kw)));if(mb_strlen($kw)<6||mb_strlen($kw)>90||!isTopicKeyword($kw))return;
   $g=$gsc[$kw]??null;$cov=coveringPost($kw);
   run('INSERT INTO keyword_ideas(keyword,category_id,source,impressions,position,score,status,post_id,created_at) VALUES (?,?,?,?,?,?,?,?,?)
    ON CONFLICT(keyword) DO UPDATE SET impressions=excluded.impressions,position=excluded.position,score=excluded.score,post_id=coalesce(keyword_ideas.post_id,excluded.post_id),status=CASE WHEN excluded.post_id IS NOT NULL AND keyword_ideas.status="new" THEN "covered" ELSE keyword_ideas.status END',
@@ -72,7 +79,8 @@ function refreshKeywordIdeas(int $maxSeeds=30): int {
   $n++;
  };
  foreach($seeds as [$seed,$cat])foreach(suggestKeywords($seed) as $s)$add($s,$cat,'google');
- foreach($gsc as $k=>$r)if($r['position']>10&&$r['impressions']>=5)$add($k,guessCategory($k),'search console');
+ // Searches Google already shows the site for, but beyond page 1: the quickest wins for a new article.
+ foreach($gsc as $k=>$r)if($r['position']>10&&$r['impressions']>=2)$add($k,guessCategory($k),'search console');
  run('INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',['ideas_refreshed',date('c')]);
  return $n;
 }
@@ -280,6 +288,8 @@ function runAutopilot(?int $max=null): array {
  $out=processAiQueue(5);$done=0;
  // Hidden (weak) articles first: rewrite and bring back. Then new articles once a week.
  $h=improveHiddenPosts(max(1,intdiv($max,2)));$out=array_merge($out,$h);$done+=count($h);
+ // Pick up new Search Console searches every day (cheap: no autocomplete lookups), then write new articles weekly.
+ try{refreshKeywordIdeas(0);}catch(Throwable){}
  $out=array_merge($out,autopilotNewArticles());
  $recent=array_flip(array_column(query("SELECT DISTINCT post_id FROM autopilot_log WHERE ok=1 AND post_id IS NOT NULL AND day>?",[date('Y-m-d',strtotime('-14 days'))]),'post_id'));
  foreach(diagnosePosts() as $d){
@@ -398,7 +408,8 @@ function autopilotNewArticles(): array {
  if(!$n||time()-strtotime(setting('autopilot_new_last')?:'2000-01-01')<7*86400)return [];
  run('INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',['autopilot_new_last',date('c')]);
  $out=[];
- foreach(query("SELECT id,keyword FROM keyword_ideas WHERE status='new' AND post_id IS NULL ORDER BY score DESC,impressions DESC LIMIT $n") as $i){
+ foreach(query("SELECT id,keyword FROM keyword_ideas WHERE status='new' AND post_id IS NULL ORDER BY source='search console' DESC,score DESC,impressions DESC LIMIT $n") as $i){
+  if(!isTopicKeyword($i['keyword'])){run("UPDATE keyword_ideas SET status='dismissed' WHERE id=?",[$i['id']]);continue;}
   try{
    $id=writeDraft((int)$i['id']);$p=query('SELECT * FROM reviews WHERE id=?',[$id])[0];[$q]=qualityReport($p);
    $pub=setting('autopilot_new_publish')==='1'&&$q>=75;

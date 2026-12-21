@@ -275,7 +275,12 @@ function runAutopilot(?int $max=null): array {
  run('INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',['autopilot_last',date('Y-m-d')]);
  @set_time_limit(0);$max??=max(1,min(30,(int)setting('autopilot_posts','10')));
  if(!aiAvailable()){autopilotLog('Skipped',null,false,'No AI is connected (Admin › SEO & Code › AI assistant).');return ['No AI connected'];}
+ // First run only: hide weak and non-English articles so AdSense sees the strong ones; they come back once rewritten.
+ if(setting('adsense_autohide_done')!=='1'){run('INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',['adsense_autohide_done','1']);$n=hideWeakPosts();if($n)autopilotLog('Hid weak articles',null,true,"$n weak or non-English article(s) moved to Drafts; each is rewritten and published again once it scores 75+.");}
  $out=processAiQueue(5);$done=0;
+ // Hidden (weak) articles first: rewrite and bring back. Then new articles once a week.
+ $h=improveHiddenPosts(max(1,intdiv($max,2)));$out=array_merge($out,$h);$done+=count($h);
+ $out=array_merge($out,autopilotNewArticles());
  $recent=array_flip(array_column(query("SELECT DISTINCT post_id FROM autopilot_log WHERE ok=1 AND post_id IS NOT NULL AND day>?",[date('Y-m-d',strtotime('-14 days'))]),'post_id'));
  foreach(diagnosePosts() as $d){
   if($done>=$max)break;
@@ -310,7 +315,8 @@ function qualityReport(array $p): array {
  $body=(string)$p['body'];$plain=mb_strtolower(preg_replace('/[#*>`_]|\[([^\]]*)\]\([^)]*\)/u',' $1 ',$body));
  $words=max(1,str_word_count($plain));$per=fn(int $n)=>$n*1000/$words;
  $score=100;$why=[];
- if($words<1000){$score-=25;$why[]="only $words words (aim for 1,500+)";}elseif($words<1400){$score-=10;$why[]="$words words (aim for 1,500+)";}
+ // Google: there is no ideal word count; only flag articles too short to answer the topic fully.
+ if($words<500){$score-=20;$why[]="only $words words — probably too brief to answer the topic fully";}
  $h2=preg_match_all('/^##\s/m',$body);if($h2<5){$score-=10;$why[]="$h2 sections (aim for 6+)";}
  $fill=0;foreach(FILLER_WORDS as $f)$fill+=substr_count($plain,$f);if($per($fill)>2.5){$score-=15;$why[]="$fill filler phrases (journey, navigating…)";}
  $hedge=0;foreach([' may ',' might ',' can help',' often '] as $h)$hedge+=substr_count($plain,$h);if($per($hedge)>10){$score-=10;$why[]="vague wording ($hedge × may/might/can help/often)";}
@@ -330,7 +336,7 @@ function rewriteQuality(int $postId): string {
  $related=array_map(fn($r)=>'- ['.$r['title'].'](/'.$r['slug'].')',query('SELECT title,slug FROM reviews r WHERE '.live().' AND r.id!=? AND category_id=? ORDER BY published_at DESC LIMIT 6',[$postId,$p['category_id']]));
  $prompt="Rewrite this article into a high-quality, genuinely helpful guide. Keep the same topic, title intent and language.\n\nTitle: {$p['title']}\nCategory: {$p['category']}\nFocus keyword: ".($p['focus_keyword']?:'(choose one)')."\n".($p['brand']?"Brand featured: {$p['brand']}\n":'').
   "Problems with the current version: ".($why?implode('; ',$why):'too generic')."\n\n".qualityRules()."\n\n".
-  "Structure for body_markdown (1,500–2,200 words): a 2–3 sentence direct answer first (with the focus keyword); then 6–9 ## sections, several phrased as questions, including a practical checklist or step-by-step section, an honest comparison of the main options or approaches, 'Who it suits / who should skip it' and 'Common mistakes'; then '## Frequently Asked Questions' with 4–6 **Question?** lines each followed by a 2–4 sentence answer; end with '## Final Thoughts'. Use bulleted or numbered lists where they help. No tables, no HTML.\n".
+  "Structure for body_markdown (as long as the topic needs to be complete and genuinely useful — usually 1,000–2,000 words; never pad or repeat to add length): a 2–3 sentence direct answer first (with the focus keyword); then 6–9 ## sections, several phrased as questions, including a practical checklist or step-by-step section, an honest comparison of the main options or approaches, 'Who it suits / who should skip it' and 'Common mistakes'; then '## Frequently Asked Questions' with 4–6 **Question?** lines each followed by a 2–4 sentence answer; end with '## Final Thoughts'. Use bulleted or numbered lists where they help. No tables, no HTML.\n".
   ($links?"Keep each of these existing links somewhere natural in the text, exactly as written:\n".implode("\n",$links)."\n":'').
   ($related?"Also link naturally to 1–2 of these related articles:\n".implode("\n",$related)."\n":'').
   "\nAlso return: meta_title (40–60 characters with the focus keyword), meta_description (130–155 characters), excerpt (1–2 sentences), tldr (1–3 sentence quick answer, max 300 characters), takeaways (3–5 short lines).\n\nCurrent article:\n".mb_substr($p['body'],0,12000);
@@ -340,13 +346,68 @@ function rewriteQuality(int $postId): string {
  $missing=array_values(array_filter($links,fn($l)=>!str_contains($body,$l)));
  if($missing)$body.="\n\n## Useful links\n\n".implode("\n",array_map(fn($l)=>'- '.$l,$missing));
  $new=$p;$new['body']=$body;[$after,,$words]=qualityReport($new);
- if($words<900)throw new RuntimeException("The AI rewrite was too short ($words words); the article was not changed. Try again.");
+ if($words<500)throw new RuntimeException("The AI rewrite was too short ($words words); the article was not changed. Try again.");
  if($after<$before)throw new RuntimeException("The rewrite scored lower ($after vs $before); the article was not changed.");
  saveRevision($p,"Before quality rewrite (quality $before/100)");
  run('UPDATE reviews SET body=?,meta_title=?,meta_description=?,excerpt=?,tldr=?,takeaways=?,updated_at=? WHERE id=?',[$body."\n",mb_substr(trim($d['meta_title']),0,200),mb_substr(trim($d['meta_description']),0,500),mb_substr(trim($d['excerpt']),0,600),mb_substr(trim($d['tldr']),0,700),implode("\n",array_slice(array_map('trim',$d['takeaways']),0,6)),date('c'),$postId]);
  run('DELETE FROM ai_suggestions WHERE post_id=?',[$postId]);
  if($p['status']==='published')indexNowPing([reviewUrl($p)]);
  return "Rewritten: quality $before → $after/100, $words words. Undo in History if needed.";
+}
+
+// ---- AdSense clean-up: hide weak articles while they are improved, bring them back when they pass ----
+function hiddenForQuality(): array { return array_map('intval',json_decode(setting('adsense_hidden','[]'),true)?:[]); }
+function saveHidden(array $ids): void { run('INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',['adsense_hidden',json_encode(array_values(array_unique($ids)))]); }
+// Moves published articles scoring under $min, or not in English, to Drafts (reversible). Returns how many.
+function hideWeakPosts(int $min=60): int {
+ $ids=hiddenForQuality();$n=0;
+ foreach(query("SELECT * FROM reviews r WHERE ".live()) as $p){
+  [$q]=qualityReport($p);
+  if($q<$min||detectLang($p['title'].' '.$p['body'])!=='en'){run("UPDATE reviews SET status='draft' WHERE id=?",[$p['id']]);$ids[]=(int)$p['id'];$n++;}
+ }
+ saveHidden($ids);
+ return $n;
+}
+function restoreHiddenPosts(): int {
+ $ids=hiddenForQuality();$n=0;
+ foreach($ids as $id){run("UPDATE reviews SET status='published' WHERE id=? AND status='draft'",[$id]);$n++;}
+ saveHidden([]);
+ return $n;
+}
+// Autopilot step: rewrite hidden articles and publish them again once they score 75+ (English only).
+function improveHiddenPosts(int $max): array {
+ $out=[];$ids=hiddenForQuality();$left=$ids;
+ foreach($ids as $id){
+  if($max<=0)break;
+  $p=query('SELECT * FROM reviews WHERE id=?',[$id])[0]??null;
+  if(!$p||$p['status']!=='draft'){$left=array_diff($left,[$id]);continue;}
+  $title='“'.$p['title'].'”';
+  if(detectLang($p['title'].' '.$p['body'])!=='en'){continue;}
+  $max--;
+  try{$msg=rewriteQuality($id);autopilotLog('Quality rewrite',$id,true,"$title (hidden): $msg");$out[]="Quality rewrite $title: $msg";}
+  catch(Throwable $e){autopilotLog('Quality rewrite',$id,false,"$title (hidden): ".$e->getMessage());$out[]="Quality rewrite $title failed: ".$e->getMessage();continue;}
+  $p=query('SELECT * FROM reviews WHERE id=?',[$id])[0];[$q]=qualityReport($p);
+  if($q>=75){run("UPDATE reviews SET status='published',updated_at=? WHERE id=?",[date('c'),$id]);$left=array_diff($left,[$id]);autopilotLog('Published again',$id,true,"$title passes the quality check ($q/100) and is live again.");indexNowPing([reviewUrl($p)]);}
+ }
+ saveHidden($left);
+ return $out;
+}
+// Autopilot step: new articles from the best keyword ideas, once a week.
+function autopilotNewArticles(): array {
+ $n=max(0,min(5,(int)setting('autopilot_new_week','0')));
+ if(!$n||time()-strtotime(setting('autopilot_new_last')?:'2000-01-01')<7*86400)return [];
+ run('INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',['autopilot_new_last',date('c')]);
+ $out=[];
+ foreach(query("SELECT id,keyword FROM keyword_ideas WHERE status='new' AND post_id IS NULL ORDER BY score DESC,impressions DESC LIMIT $n") as $i){
+  try{
+   $id=writeDraft((int)$i['id']);$p=query('SELECT * FROM reviews WHERE id=?',[$id])[0];[$q]=qualityReport($p);
+   $pub=setting('autopilot_new_publish')==='1'&&$q>=75;
+   if($pub){run("UPDATE reviews SET status='published',published_at=? WHERE id=?",[now(),$id]);indexNowPing([reviewUrl($p)]);}
+   $msg='“'.$p['title'].'” written for “'.$i['keyword']."” (quality $q/100) — ".($pub?'published.':'saved as a draft for you to check and publish.');
+   autopilotLog('New article',$id,true,$msg);$out[]="New article: $msg";
+  }catch(Throwable $e){autopilotLog('New article',null,false,'“'.$i['keyword'].'”: '.$e->getMessage());$out[]='New article failed: '.$e->getMessage();}
+ }
+ return $out;
 }
 
 function undoRevision(int $revId): string {
@@ -369,7 +430,7 @@ function writeDraft(int $ideaId): int {
  $cat=query('SELECT * FROM categories WHERE id=?',[(int)$i['category_id']])[0]??query('SELECT * FROM categories ORDER BY id LIMIT 1')[0];
  $related=array_map(fn($r)=>'- ['.$r['title'].'](/'.$r['slug'].')',query('SELECT title,slug FROM reviews r WHERE '.live().' AND category_id=? ORDER BY published_at DESC LIMIT 6',[$cat['id']]));
  $prompt="Write a complete, genuinely useful article for the search query: \"{$i['keyword']}\" (category: {$cat['name']}).\n\n".
-  "Requirements:\n- 1,200–1,800 words of Markdown in body_markdown. Start with a 2–3 sentence direct answer that uses the focus keyword. Then 5–8 ## sections (several phrased as questions), at least one bulleted list, practical steps, honest trade-offs and who each option suits. End with a '## Frequently Asked Questions' section (4–5 **Question?** lines, each followed by a short answer) and a short '## Final Thoughts'.\n".
+  "Requirements:\n- Markdown in body_markdown, as long as the topic needs to be complete and useful (usually 1,000–2,000 words; never pad or repeat to add length). Start with a 2–3 sentence direct answer that uses the focus keyword. Then 5–8 ## sections (several phrased as questions), at least one bulleted list, practical steps, honest trade-offs and who each option suits. End with a '## Frequently Asked Questions' section (4–5 **Question?** lines, each followed by a short answer) and a short '## Final Thoughts'.\n".
   qualityRules()."\n".
   "- Link naturally to 1–3 of these related articles on our site where relevant (use the exact Markdown links):\n".($related?implode("\n",$related):'(none yet)')."\n".
   "- title: an engaging H1 (max 70 characters). meta_title: 40–60 characters with the focus keyword. meta_description: 130–155 characters with the focus keyword. focus_keyword: the main 2–4 word phrase. excerpt: 1–2 sentences for article cards. tldr: 1–3 sentence quick answer (max 300 characters). takeaways: 3–5 short lines.";

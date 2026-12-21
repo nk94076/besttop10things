@@ -275,6 +275,8 @@ function runAutopilot(?int $max=null): array {
  run('INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',['autopilot_last',date('Y-m-d')]);
  @set_time_limit(0);$max??=max(1,min(30,(int)setting('autopilot_posts','10')));
  if(!aiAvailable()){autopilotLog('Skipped',null,false,'No AI is connected (Admin › SEO & Code › AI assistant).');return ['No AI connected'];}
+ // First run only: hide weak and non-English articles so AdSense sees the strong ones; they come back once rewritten.
+ if(setting('adsense_autohide_done')!=='1'){run('INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',['adsense_autohide_done','1']);$n=hideWeakPosts();if($n)autopilotLog('Hid weak articles',null,true,"$n weak or non-English article(s) moved to Drafts; each is rewritten and published again once it scores 75+.");}
  $out=processAiQueue(5);$done=0;
  // Hidden (weak) articles first: rewrite and bring back. Then new articles once a week.
  $h=improveHiddenPosts(max(1,intdiv($max,2)));$out=array_merge($out,$h);$done+=count($h);

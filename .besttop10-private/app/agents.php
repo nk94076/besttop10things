@@ -20,6 +20,9 @@ const AGENTS=['seo'=>['SEO agent','Rewrites weak articles, fixes keywords, title
 
 // Where the crawler fetches pages (AGENT_BASE is only for local testing).
 function agentBase(): string { return rtrim((string)(getenv('AGENT_BASE')?:siteBase()),'/'); }
+// Full autopilot by default (once): SEO + posts agents on, 10 fixes a day, 3 new articles a week published when they
+// score 75+. Anything changed later in the admin is kept.
+if(setting('autopilot_defaults_v1')===''){foreach(['autopilot_on'=>'1','autopilot_hour'=>'10','autopilot_posts'=>'10','autopilot_new_week'=>'3','autopilot_new_publish'=>'1','autopilot_defaults_v1'=>'1'] as $k=>$v)run('INSERT OR IGNORE INTO settings(key,value) VALUES (?,?)',[$k,$v]);}
 function agentLog(string $agent, bool $ok, string $msg, string $url=''): void {
  run('INSERT INTO agent_log(agent,day,ok,message,url,created_at) VALUES (?,?,?,?,?,?)',[$agent,date('Y-m-d'),$ok?1:0,mb_substr($msg,0,1000),mb_substr($url,0,500),date('c')]);
 }

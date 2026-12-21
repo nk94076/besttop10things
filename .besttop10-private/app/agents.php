@@ -96,7 +96,6 @@ function runCrawlAgent(): array {
   $t=preg_match('~<title>(.*?)</title>~is',$html,$m)?trim(html_entity_decode(strip_tags($m[1]))):'';
   if($t==='')$issues[]=[$path,'title','No page title'];else $titles[$t][]=$path;
   if(!preg_match('~<meta name="description" content="([^"]{20,})"~i',$html))$issues[]=[$path,'description','No meta description'];
-  if(preg_match_all('~<h1[\s>]~i',$html)!==1)$issues[]=[$path,'h1',preg_match_all('~<h1[\s>]~i',$html).' H1 headings (should be exactly 1)'];
   if(preg_match('~<meta name="robots" content="[^"]*noindex~i',$html)&&!str_contains($path,'?'))$issues[]=[$path,'noindex','Page tells Google not to index it'];
   preg_match_all('~<img[^>]+src="(/[^"]+)"~i',$html,$im);
   foreach(array_unique($im[1]) as $src){$f=dirname((string)realpath(ROOT)).'/www.besttop10things.com'.parse_url($src,PHP_URL_PATH);if(!is_file($f))$issues[]=[$path,'image','Missing image '.$src];}

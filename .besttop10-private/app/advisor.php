@@ -313,7 +313,8 @@ function qualityReport(array $p): array {
  $body=(string)$p['body'];$plain=mb_strtolower(preg_replace('/[#*>`_]|\[([^\]]*)\]\([^)]*\)/u',' $1 ',$body));
  $words=max(1,str_word_count($plain));$per=fn(int $n)=>$n*1000/$words;
  $score=100;$why=[];
- if($words<1000){$score-=25;$why[]="only $words words (aim for 1,500+)";}elseif($words<1400){$score-=10;$why[]="$words words (aim for 1,500+)";}
+ // Google: there is no ideal word count; only flag articles too short to answer the topic fully.
+ if($words<500){$score-=20;$why[]="only $words words — probably too brief to answer the topic fully";}
  $h2=preg_match_all('/^##\s/m',$body);if($h2<5){$score-=10;$why[]="$h2 sections (aim for 6+)";}
  $fill=0;foreach(FILLER_WORDS as $f)$fill+=substr_count($plain,$f);if($per($fill)>2.5){$score-=15;$why[]="$fill filler phrases (journey, navigating…)";}
  $hedge=0;foreach([' may ',' might ',' can help',' often '] as $h)$hedge+=substr_count($plain,$h);if($per($hedge)>10){$score-=10;$why[]="vague wording ($hedge × may/might/can help/often)";}
@@ -333,7 +334,7 @@ function rewriteQuality(int $postId): string {
  $related=array_map(fn($r)=>'- ['.$r['title'].'](/'.$r['slug'].')',query('SELECT title,slug FROM reviews r WHERE '.live().' AND r.id!=? AND category_id=? ORDER BY published_at DESC LIMIT 6',[$postId,$p['category_id']]));
  $prompt="Rewrite this article into a high-quality, genuinely helpful guide. Keep the same topic, title intent and language.\n\nTitle: {$p['title']}\nCategory: {$p['category']}\nFocus keyword: ".($p['focus_keyword']?:'(choose one)')."\n".($p['brand']?"Brand featured: {$p['brand']}\n":'').
   "Problems with the current version: ".($why?implode('; ',$why):'too generic')."\n\n".qualityRules()."\n\n".
-  "Structure for body_markdown (1,500–2,200 words): a 2–3 sentence direct answer first (with the focus keyword); then 6–9 ## sections, several phrased as questions, including a practical checklist or step-by-step section, an honest comparison of the main options or approaches, 'Who it suits / who should skip it' and 'Common mistakes'; then '## Frequently Asked Questions' with 4–6 **Question?** lines each followed by a 2–4 sentence answer; end with '## Final Thoughts'. Use bulleted or numbered lists where they help. No tables, no HTML.\n".
+  "Structure for body_markdown (as long as the topic needs to be complete and genuinely useful — usually 1,000–2,000 words; never pad or repeat to add length): a 2–3 sentence direct answer first (with the focus keyword); then 6–9 ## sections, several phrased as questions, including a practical checklist or step-by-step section, an honest comparison of the main options or approaches, 'Who it suits / who should skip it' and 'Common mistakes'; then '## Frequently Asked Questions' with 4–6 **Question?** lines each followed by a 2–4 sentence answer; end with '## Final Thoughts'. Use bulleted or numbered lists where they help. No tables, no HTML.\n".
   ($links?"Keep each of these existing links somewhere natural in the text, exactly as written:\n".implode("\n",$links)."\n":'').
   ($related?"Also link naturally to 1–2 of these related articles:\n".implode("\n",$related)."\n":'').
   "\nAlso return: meta_title (40–60 characters with the focus keyword), meta_description (130–155 characters), excerpt (1–2 sentences), tldr (1–3 sentence quick answer, max 300 characters), takeaways (3–5 short lines).\n\nCurrent article:\n".mb_substr($p['body'],0,12000);
@@ -343,7 +344,7 @@ function rewriteQuality(int $postId): string {
  $missing=array_values(array_filter($links,fn($l)=>!str_contains($body,$l)));
  if($missing)$body.="\n\n## Useful links\n\n".implode("\n",array_map(fn($l)=>'- '.$l,$missing));
  $new=$p;$new['body']=$body;[$after,,$words]=qualityReport($new);
- if($words<900)throw new RuntimeException("The AI rewrite was too short ($words words); the article was not changed. Try again.");
+ if($words<500)throw new RuntimeException("The AI rewrite was too short ($words words); the article was not changed. Try again.");
  if($after<$before)throw new RuntimeException("The rewrite scored lower ($after vs $before); the article was not changed.");
  saveRevision($p,"Before quality rewrite (quality $before/100)");
  run('UPDATE reviews SET body=?,meta_title=?,meta_description=?,excerpt=?,tldr=?,takeaways=?,updated_at=? WHERE id=?',[$body."\n",mb_substr(trim($d['meta_title']),0,200),mb_substr(trim($d['meta_description']),0,500),mb_substr(trim($d['excerpt']),0,600),mb_substr(trim($d['tldr']),0,700),implode("\n",array_slice(array_map('trim',$d['takeaways']),0,6)),date('c'),$postId]);
@@ -427,7 +428,7 @@ function writeDraft(int $ideaId): int {
  $cat=query('SELECT * FROM categories WHERE id=?',[(int)$i['category_id']])[0]??query('SELECT * FROM categories ORDER BY id LIMIT 1')[0];
  $related=array_map(fn($r)=>'- ['.$r['title'].'](/'.$r['slug'].')',query('SELECT title,slug FROM reviews r WHERE '.live().' AND category_id=? ORDER BY published_at DESC LIMIT 6',[$cat['id']]));
  $prompt="Write a complete, genuinely useful article for the search query: \"{$i['keyword']}\" (category: {$cat['name']}).\n\n".
-  "Requirements:\n- 1,200–1,800 words of Markdown in body_markdown. Start with a 2–3 sentence direct answer that uses the focus keyword. Then 5–8 ## sections (several phrased as questions), at least one bulleted list, practical steps, honest trade-offs and who each option suits. End with a '## Frequently Asked Questions' section (4–5 **Question?** lines, each followed by a short answer) and a short '## Final Thoughts'.\n".
+  "Requirements:\n- Markdown in body_markdown, as long as the topic needs to be complete and useful (usually 1,000–2,000 words; never pad or repeat to add length). Start with a 2–3 sentence direct answer that uses the focus keyword. Then 5–8 ## sections (several phrased as questions), at least one bulleted list, practical steps, honest trade-offs and who each option suits. End with a '## Frequently Asked Questions' section (4–5 **Question?** lines, each followed by a short answer) and a short '## Final Thoughts'.\n".
   qualityRules()."\n".
   "- Link naturally to 1–3 of these related articles on our site where relevant (use the exact Markdown links):\n".($related?implode("\n",$related):'(none yet)')."\n".
   "- title: an engaging H1 (max 70 characters). meta_title: 40–60 characters with the focus keyword. meta_description: 130–155 characters with the focus keyword. focus_keyword: the main 2–4 word phrase. excerpt: 1–2 sentences for article cards. tldr: 1–3 sentence quick answer (max 300 characters). takeaways: 3–5 short lines.";

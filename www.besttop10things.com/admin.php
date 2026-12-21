@@ -184,11 +184,16 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
    indexNowPing(['/'.$a['slug'],'/'.$b['slug']]);
    flash('“'.$a['title'].'” now redirects (301) to “'.$b['title'].'” and was moved to the Trash. Copy any unique tips from it into the remaining post.','/admin.php?view=edit&id='.$dst);
   }
-  if(in_array($action,['advisor_settings','refresh_ideas','idea_status','idea_draft','ai_fixes','apply_fixes','discard_fixes','undo_revision','link_orphan','fix_cannibal','autopilot_settings','autopilot_run','rewrite_quality','adsense_hide','adsense_restore'],true)){
+  if(in_array($action,['advisor_settings','refresh_ideas','idea_status','idea_draft','gsc_write','ai_fixes','apply_fixes','discard_fixes','undo_revision','link_orphan','fix_cannibal','autopilot_settings','autopilot_run','rewrite_quality','adsense_hide','adsense_restore'],true)){
    $tab=(string)($_POST['tab']??'doctor');$back='/admin.php?view=advisor&tab='.rawurlencode($tab);
    if($action==='advisor_settings'){foreach(['advisor_weekly_fixes','advisor_auto_meta','advisor_auto_apply'] as $k)run('INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',[$k,isset($_POST[$k])?'1':'0']);flash('Content Advisor settings saved.',$back);}
    if($action==='refresh_ideas'){@set_time_limit(300);$n=refreshKeywordIdeas();flash("$n keyword ideas checked.",$back);}
    if($action==='idea_status'){$st=(string)($_POST['status']??'');if(!in_array($st,['new','dismissed'],true))$st='new';run('UPDATE keyword_ideas SET status=? WHERE id=?',[$st,(int)($_POST['id']??0)]);flash($st==='dismissed'?'Idea hidden.':'Idea restored.',$back);}
+   if($action==='gsc_write'){
+    $kw=trim(mb_strtolower((string)($_POST['keyword']??'')));if(!isTopicKeyword($kw))throw new RuntimeException('This search is too general for an article of its own.');
+    run("INSERT INTO keyword_ideas(keyword,category_id,source,status,created_at) VALUES (?,?,'search console','new',?) ON CONFLICT(keyword) DO NOTHING",[$kw,guessCategory($kw),date('c')]);
+    $_POST['id']=(string)(query('SELECT id FROM keyword_ideas WHERE keyword=?',[$kw])[0]['id']??0);$back='/admin.php?view=search';$action='idea_draft';
+   }
    if($action==='idea_draft'){
     $iid=(int)($_POST['id']??0);run("UPDATE keyword_ideas SET status='queued' WHERE id=? AND status IN ('new','dismissed')",[$iid]);
     processAiQueue(1);$pid=(int)(query('SELECT post_id FROM keyword_ideas WHERE id=? AND status=\'drafted\'',[$iid])[0]['post_id']??0);
@@ -789,7 +794,7 @@ if(!isset($titles[$view]))$view='dashboard';
    $ctrLow=array_values(array_filter($qp,fn($r)=>$r['position']<=10&&$r['impressions']>=30&&$r['ctr']<expectedCtr($r['position'])*0.6));usort($ctrLow,fn($a,$b)=>$b['impressions']<=>$a['impressions']);
    // Keywords nobody targets yet: queries with impressions whose page doesn't use them as focus keyword.
    $focus=array_map('mb_strtolower',array_column(query("SELECT focus_keyword FROM reviews WHERE focus_keyword!=''"),'focus_keyword'));
-   $newTopics=array_values(array_filter($queries,fn($r)=>$r['position']>20&&$r['impressions']>=5&&!in_array(mb_strtolower($r['keys'][0]),$focus,true)));usort($newTopics,fn($a,$b)=>$b['impressions']<=>$a['impressions']);
+   $newTopics=array_values(array_filter($queries,fn($r)=>$r['position']>10&&$r['impressions']>=2&&isTopicKeyword($r['keys'][0])&&!in_array(mb_strtolower($r['keys'][0]),$focus,true)));usort($newTopics,fn($a,$b)=>$b['impressions']<=>$a['impressions']);
    $table=function(string $title,string $hint,array $rows,array $cols){ ?>
     <section class="box gsc-box"><h2 class="box-title"><?= $title ?></h2><p class="hint"><?= $hint ?></p>
     <?php if(!$rows): ?><p class="muted">Nothing here for this period.</p><?php else: ?><div class="table-wrap"><table class="list-table gsc-table"><thead><tr><?php foreach($cols as $c=>$fn): ?><th><?= $c ?></th><?php endforeach ?></tr></thead><tbody>
@@ -800,7 +805,7 @@ if(!isset($titles[$view]))$view='dashboard';
    $table(aicon('pen','icon title-icon').' Low click-through: rewrite the title & description','Google shows these pages high up, but fewer people click than usual for that position. A clearer, more specific SEO title and meta description can double the clicks.',$ctrLow,['Keyword'=>fn($r)=>e($r['keys'][0]),'Page'=>fn($r)=>$editLink($r['keys'][1]),'Position'=>$pos,'CTR'=>fn($r)=>round($r['ctr']*100,1).'%','Expected'=>fn($r)=>'≈'.round(expectedCtr($r['position'])*100).'%']);
    $table(aicon('search','icon title-icon').' Top keywords','The searches that bring visitors now.',$queries,['Keyword'=>fn($r)=>e($r['keys'][0]),'Clicks'=>fn($r)=>number_format($r['clicks']),'Impressions'=>fn($r)=>number_format($r['impressions']),'CTR'=>fn($r)=>round($r['ctr']*100,1).'%','Position'=>$pos]);
    $table(aicon('file','icon title-icon').' Top pages','Which articles earn the most search traffic.',$pages,['Page'=>fn($r)=>$editLink($r['keys'][0]),'Clicks'=>fn($r)=>number_format($r['clicks']),'Impressions'=>fn($r)=>number_format($r['impressions']),'CTR'=>fn($r)=>round($r['ctr']*100,1).'%','Position'=>$pos]);
-   $table(aicon('plus','icon title-icon').' New article ideas','Searches you appear for (beyond page 2) that no article targets as its focus keyword yet: good topics for new posts.',$newTopics,['Keyword'=>fn($r)=>e($r['keys'][0]),'Impressions'=>fn($r)=>number_format($r['impressions']),'Position'=>$pos,''=>fn($r)=>'<a class="button button-outline button-sm" href="/admin.php?view=edit&amp;title='.rawurlencode(ucfirst($r['keys'][0])).'">Write</a>']);
+   $table(aicon('plus','icon title-icon').' New article ideas','Searches you appear for (beyond page 1) that no article targets yet. The Autopilot writes these first, automatically; “AI write” does one now.',$newTopics,['Keyword'=>fn($r)=>e($r['keys'][0]),'Impressions'=>fn($r)=>number_format($r['impressions']),'Position'=>$pos,''=>fn($r)=>'<form method="post" class="inline-form">'.csrfField().'<input type="hidden" name="action" value="gsc_write"><input type="hidden" name="keyword" value="'.e($r['keys'][0]).'"><button class="button button-primary button-sm">AI write</button></form>']); ?>
   ?>
  <?php endif ?>
  <details class="box" <?= $connected?'':'open' ?>><summary class="box-title"><?= aicon('gear','icon title-icon') ?> Connection <?= $connected?'<span class="chip chip-green">Connected'.(($k=gscKey())?' as '.e($k['client_email']):'').'</span>':'' ?></summary>
